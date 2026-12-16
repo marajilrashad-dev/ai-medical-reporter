@@ -103,6 +103,33 @@ def get_api_key() -> str:
     return key or os.getenv("GROQ_API_KEY", "") or st.session_state.get("manual_key", "")
 
 
+SKIP_WORDS = ("whisper", "guard", "tts", "playai", "orpheus", "embed", "safeguard")
+VISION_WORDS = ("scout", "maverick", "vision", "llama-4")
+PREFERRED_TEXT = ["llama-3.3-70b-versatile", "openai/gpt-oss-120b", "llama-3.1-8b-instant"]
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def list_groq_models(api_key: str):
+    """Ask Groq which models this API key can use right now."""
+    client = Groq(api_key=api_key)
+    return sorted(m.id for m in client.models.list().data)
+
+
+def split_models(ids):
+    chat = [i for i in ids if not any(w in i.lower() for w in SKIP_WORDS)]
+    vision = [i for i in chat if any(w in i.lower() for w in VISION_WORDS)]
+    return chat, vision
+
+
+def pick_default(options, wanted):
+    if wanted in options:
+        return options.index(wanted)
+    for w in PREFERRED_TEXT:
+        if w in options:
+            return options.index(w)
+    return 0
+
+
 def esc(x) -> str:
     return html.escape(str(x if x is not None else ""))
 
@@ -115,7 +142,13 @@ def rtl_wrap(inner: str, lang: str) -> str:
 
 def extract_pdf_text(file) -> str:
     reader = PdfReader(file)
-    pages = [(p.extract_text() or "") for p in reader.pages]
+    pages = []
+    for p in reader.pages:
+        try:
+            txt = p.extract_text(extraction_mode="layout")  # keeps each table row on one line
+        except TypeError:
+            txt = p.extract_text()
+        pages.append(txt or "")
     return "\n".join(pages).strip()
 
 
@@ -250,9 +283,41 @@ with st.sidebar:
         st.warning("No Groq API key found.")
         st.text_input("Groq API key", type="password", key="manual_key", help="Get a free key at console.groq.com")
 
-    with st.expander("Advanced"):
-        text_model = st.text_input("Text model", DEFAULT_TEXT_MODEL)
-        vision_model = st.text_input("Photo (vision) model", DEFAULT_VISION_MODEL)
+    with st.expander("🤖 AI model", expanded=False):
+        chat_models, vision_models = [], []
+        _key = get_api_key()
+        if _key:
+            try:
+                chat_models, vision_models = split_models(list_groq_models(_key))
+            except Exception as e:
+                st.caption(f"Could not load the model list ({e}). You can type model names instead.")
+        else:
+            st.caption("Add your API key to see the models available to you.")
+
+        if chat_models:
+            text_model = st.selectbox(
+                "Model that explains the report",
+                chat_models,
+                index=pick_default(chat_models, DEFAULT_TEXT_MODEL),
+                help="Bigger models are usually more accurate; smaller ones are faster.",
+            )
+        else:
+            text_model = st.text_input("Model that explains the report", DEFAULT_TEXT_MODEL)
+
+        if vision_models:
+            vision_model = st.selectbox(
+                "Model that reads photos",
+                vision_models,
+                index=pick_default(vision_models, DEFAULT_VISION_MODEL),
+            )
+        else:
+            vision_model = st.text_input("Model that reads photos", DEFAULT_VISION_MODEL)
+            if chat_models:
+                st.caption("No photo-reading model was found for your key. PDF and pasted text still work.")
+
+        if st.button("🔄 Refresh model list"):
+            list_groq_models.clear()
+            st.rerun()
 
     st.markdown("---")
     st.markdown("🔒 **Privacy**\n\nYour report is sent only to the AI model to create the explanation. This app does not store it.")
@@ -330,7 +395,7 @@ if go:
             status.update(label="Done! Your explanation is ready 👇", state="complete", expanded=False)
     except Exception as e:
         st.error(f"Something went wrong: {e}")
-        st.caption("Check your API key, model names (Advanced settings) and internet connection.")
+        st.caption("Check your API key and internet connection, or choose a different model in the sidebar (🤖 AI model).")
         st.stop()
 
 # ------------------------------------------------------------------
